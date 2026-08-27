@@ -1,5 +1,14 @@
 # v2 iOS contract note (backend → iOS handoff)
 
+> **HISTORICAL — do not build against this.** This note is pinned to
+> pre-Build-2 commits and preserved as-is. Parts are superseded: auth is
+> self-hosted username/password (`routers/auth.py` — the Supabase / Apple /
+> magic-link rows below describe a retired design), and the live contract
+> is the code plus `AGENTS.md` / `.cursor/rules/10-api-contract.mdc`. The
+> still-unfrozen items called out below (weight units, `load_type`,
+> exercises catalog, Terra units) remain open and tracked in the
+> cross-team contract reconciliation.
+
 ## Version ownership (pin against this)
 
 | Role | Commit | Notes |
