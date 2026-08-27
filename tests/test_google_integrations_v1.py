@@ -74,7 +74,26 @@ class CapabilityMappingTests(unittest.TestCase):
         flags = caps.capabilities_from_scopes(granted)
         self.assertTrue(flags["calendar"])
         self.assertTrue(flags["gmail_send"])
-        self.assertFalse(flags["gmail_read"])
+        # gmail_read is not grantable — /status must not report it at all.
+        self.assertNotIn("gmail_read", flags)
+
+    def test_gmail_read_is_not_grantable(self):
+        # /start must reject it — nothing consumes the scope.
+        with self.assertRaises(caps.UnknownCapabilityError) as ctx:
+            caps.normalize_capabilities(["gmail_read"])
+        self.assertIn("gmail_read", str(ctx.exception))
+
+    def test_require_capability_still_gates_dormant_gmail_read(self):
+        from shared.google.errors import GoogleFailureState, GoogleIntegrationError
+
+        # Known-but-dormant: insufficient_scope, never UnknownCapabilityError,
+        # so the GmailService read guard keeps its contract.
+        with self.assertRaises(GoogleIntegrationError) as ctx:
+            caps.require_capability([], "gmail_read")
+        self.assertEqual(ctx.exception.state, GoogleFailureState.insufficient_scope)
+        # A legacy connection that once granted gmail.readonly still passes
+        # the guard (the read stub itself refuses further in).
+        caps.require_capability([caps.GMAIL_READ_SCOPE], "gmail_read")
 
 
 class ProgressiveAuthorizationTests(unittest.TestCase):
