@@ -159,22 +159,31 @@ Response: `audio/mpeg` (streamed). Env: `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_
 ## GET /me
 Response: `{ "user_id": "<uuid>" }` — resolved identity for the current auth token.
 
-## Auth (v2)
-Login options: email/password, magic link, Sign in with Apple — all via backend
-proxies so iOS does not embed Supabase secrets:
-- `POST /auth/signup` `{email, password}`
-- `POST /auth/login` `{email, password}`
-- `POST /auth/magic-link` `{email}`
-- `POST /auth/apple` `{id_token, nonce?}`
+## Auth (v2 — self-hosted username/password)
+Supabase Auth, Sign in with Apple, and magic link are retired. Identity is
+self-hosted (`routers/auth.py`, `shared/local_auth/`); the credential is
+`username` (3–32 chars), not email — `email` is optional metadata.
+- `POST /auth/register` `{username, password, email?, display_name?}` →
+  `{access_token, refresh_token, expires_in, user}`
+- `POST /auth/login` `{username, password}` → same token shape
+- `POST /auth/refresh` `{refresh_token}` → same token shape; refresh ROTATES
+  (the old refresh token is invalidated on use)
+- `POST /auth/logout` `{refresh_token}` / `POST /auth/logout-all`
+- `GET /auth/me`, `PATCH /auth/me`, `GET /auth/protected`
+
+Token lifetimes: access **15 minutes**, refresh **30 days**
+(`shared/local_auth/tokens.py`). `expires_in` is on every token response.
 
 Every authenticated request resolves identity via
-`Authorization: Bearer <token>` through `Depends(get_current_user_id)` in
-`shared/auth.py`.
+`Authorization: Bearer <access token>` through `Depends(get_current_user_id)`
+in `shared/auth.py`.
 - `AUTH_MODE=dev` (default): any Bearer token, or none at all, resolves to a fixed
   dev UUID.
-- `AUTH_MODE=real`: verifies the Supabase JWT signature, audience, and expiry.
-  Requires `SUPABASE_JWT_SECRET`.
-- Never decode tokens outside `shared/auth.py`.
+- `AUTH_MODE=self`: verifies the self-hosted JWT (signature, audience, expiry,
+  live session). Requires `AUTH_JWT_SECRET`; mandatory in staging/production.
+- Identity rows live in `public.users` (migration
+  `007_identity_rewire_public_users.sql`), not Supabase `auth.users`.
+- Never decode tokens outside `shared/auth.py` / `shared/local_auth/`.
 - The iOS client must never assert its own `user_id` in a request body.
 
 ## POST /devices, GET /devices, DELETE /devices/{device_id}

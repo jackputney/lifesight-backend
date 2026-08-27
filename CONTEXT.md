@@ -12,14 +12,22 @@ exists, but its scope is narrowed (see below).
 
 ## Confirmed decisions (v2 — authoritative)
 
-**Auth — Supabase, multiple login options.** Supabase Auth owns identity;
-`auth.users(id)` (UUID) is the FK for every table. Login supports
-**email/password (or magic link) and Sign in with Apple**, both presented at
-the login screen. This knowingly reverses the earlier Apple-only / no-password
-decision. Endpoints get identity **only** via `Depends(get_current_user_id)`.
-Auth HTTP is proxied through `/auth/*` so iOS talks only to this backend.
-`AUTH_MODE=dev` (default) resolves to a fixed dev UUID; `AUTH_MODE=real`
-verifies the Supabase JWT.
+**Auth — self-hosted username/password (supersedes the Supabase decision).**
+The backend owns identity: `public.users(id)` (UUID) is the FK for every
+table (migration `007_identity_rewire_public_users.sql`, landed in
+`3356968`). The credential is a **username** (3–32 chars, lowercase/digits/
+underscore) with an Argon2id-hashed password; email is optional metadata.
+Supabase Auth, Sign in with Apple, and magic link were retired — their
+routes were never registered here and the leftover helpers are deleted.
+Routes (`routers/auth.py`): `/auth/register`, `/auth/login`,
+`/auth/refresh` (rotating refresh — old token invalidated on use),
+`/auth/logout`, `/auth/logout-all`, `GET`+`PATCH /auth/me`,
+`GET /auth/protected`. Access tokens live 15 minutes, refresh tokens
+30 days; `expires_in` is on every token response
+(`shared/local_auth/tokens.py`). Endpoints get identity **only** via
+`Depends(get_current_user_id)`. `AUTH_MODE=dev` (default) resolves to a
+fixed dev UUID; `AUTH_MODE=self` verifies the self-hosted JWT and is
+mandatory in staging/production.
 
 **Modes — fitness / diet / author / brainstorm / mail_calendar.** `health` is
 superseded by `fitness` + `diet`. User-facing Jarvis is replaced by
@@ -56,7 +64,8 @@ schema history; new code must not write to them.
 
 ## Build status (v2-rebuild branch)
 - [x] Migration `003_v2_rebuild.sql` (fitness, diet, author, wearables).
-- [x] Auth proxy routes `/auth/signup|login|magic-link|apple`.
+- [x] Self-hosted auth routes `/auth/register|login|refresh|logout|logout-all|me`
+      (Supabase proxy routes retired).
 - [x] Fitness `/workouts/*`, Diet `/food/*`, Author manuscripts + brainstorm,
       Wearables Terra connect + webhook.
 - [x] `MODE_REGISTRY` → fitness / diet / author (+ legacy jarvis hidden from `/modes`).
@@ -67,7 +76,7 @@ schema history; new code must not write to them.
       `/author/brainstorm-session` rename + `research: null` on model.
 - [ ] Slice 3+: Brainstorm `ResearchProvider` / Anthropic web search.
 - [ ] Slice 5+: Mail & Calendar Google OAuth + read/write tools.
-- [ ] Live `AUTH_MODE=real` verification against a production Supabase project.
+- [ ] Live `AUTH_MODE=self` verification against a staging deployment.
 - [ ] End-to-end Terra + real wearable device supervised test.
 
 ## Branching

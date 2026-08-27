@@ -46,14 +46,26 @@ Full detail lives in `.cursor/rules/10-api-contract.mdc` and
 - `GET /health` → `{status: "ok"}`
 - `POST /voice/speech` `{text}` → streamed `audio/mpeg` (ElevenLabs server-side;
   requires Bearer JWT + `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID`)
-- Auth (proxied so iOS never holds Supabase keys):
-  - `POST /auth/signup` `{email, password}` → session tokens + `user_id`
-  - `POST /auth/login` `{email, password}` → session tokens + `user_id`
-  - `POST /auth/magic-link` `{email}` → ack (email sent)
-  - `POST /auth/apple` `{id_token, nonce?}` → session tokens + `user_id`
-  - All other routes: `Authorization: Bearer <token>` via
-    `Depends(get_current_user_id)` (`shared/auth.py`). `AUTH_MODE=dev` (default)
-    resolves to a fixed dev UUID; `AUTH_MODE=real` verifies a Supabase JWT.
+- Auth (self-hosted username/password — `routers/auth.py`,
+  `shared/local_auth/`; Supabase Auth / Sign in with Apple / magic link were
+  retired and their helpers deleted):
+  - Credential is `username` (3–32 chars), NOT email; `email` is optional.
+  - `POST /auth/register` `{username, password, email?, display_name?}` →
+    `{access_token, refresh_token, expires_in, user}`
+  - `POST /auth/login` `{username, password}` → same token shape
+  - `POST /auth/refresh` `{refresh_token}` → same token shape. Refresh
+    ROTATES: the old refresh token is invalidated on use
+    (`store.rotate_session_refresh`).
+  - `POST /auth/logout` (this session), `POST /auth/logout-all` (all sessions)
+  - `GET /auth/me`, `PATCH /auth/me` (display_name / email), `GET /auth/protected`
+  - Token lifetimes (`shared/local_auth/tokens.py`): access **15 min**,
+    refresh **30 days**; `expires_in` is returned on every token response.
+  - All other routes: `Authorization: Bearer <access token>` via
+    `Depends(get_current_user_id)` (`shared/auth.py`). `AUTH_MODE=dev`
+    (default) resolves to a fixed dev UUID; `AUTH_MODE=self` verifies the
+    self-hosted JWT (required in staging/production).
+  - Identity backing is `public.users`, not Supabase `auth.users` —
+    migration `007_identity_rewire_public_users.sql`.
 - Domain endpoints (see `routers/v2.py`):
   - Fitness: `POST /workouts/session/start`, `POST /workouts/voice-log`,
     `GET /workouts/session/{id}/state`
@@ -64,7 +76,9 @@ Full detail lives in `.cursor/rules/10-api-contract.mdc` and
   - Mail & Calendar: Google-first under `mail_calendar` (later slices)
 
 ## Resolved product decisions (v2 — do not re-litigate mid-build)
-1. Auth: email/password (or magic link) **and** Sign in with Apple.
+1. Auth: self-hosted username/password (`/auth/register` + `/auth/login` +
+   rotating `/auth/refresh`). Supersedes the earlier email/magic-link +
+   Sign in with Apple decision — those were retired before launch.
 2. Modes: ordered `fitness` / `diet` / `author` / `brainstorm` / `mail_calendar`;
    `health` retired; `jarvis` legacy-isolated.
 3. Author: Postgres manuscripts/chapters/scenes — Google Docs abandoned on this branch.
