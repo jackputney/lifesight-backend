@@ -376,6 +376,10 @@ class ChatRouteContextHistoryTests(unittest.TestCase):
                             "transcript": "Open my last fitness chat.",
                             "mode": "diet",
                             "conversation_id": None,
+                            "client_capabilities": [
+                                "action:navigate",
+                                "action:open_conversation",
+                            ],
                         },
                         headers={"Authorization": "Bearer test"},
                     )
@@ -404,6 +408,10 @@ class ChatRouteContextHistoryTests(unittest.TestCase):
                             "transcript": "Open my last fitness chat.",
                             "mode": "fitness",
                             "conversation_id": None,
+                            "client_capabilities": [
+                                "action:navigate",
+                                "action:open_conversation",
+                            ],
                         },
                         headers={"Authorization": "Bearer test"},
                     )
