@@ -66,6 +66,38 @@ Full detail lives in `.cursor/rules/10-api-contract.mdc` and
     self-hosted JWT (required in staging/production).
   - Identity backing is `public.users`, not Supabase `auth.users` —
     migration `007_identity_rewire_public_users.sql`.
+  - **Credential rules — validate these client-side before the network call**
+    (source of truth: `shared/local_auth/service.py`; a blind user should
+    not wait on a round trip to learn a username was too short):
+    - Username: trimmed and lowercased by the server, then must match
+      `^[a-z0-9_]{3,32}$` — 3–32 chars, lowercase letters / digits /
+      underscore only. "Alice" is accepted and becomes "alice".
+    - Password: **minimum 8 characters — that is the entire policy.** No
+      required character classes, no maximum, no complexity rules.
+      (Server-side: Argon2id hashing; transparently rehashed on login.)
+    - Email (optional): trimmed/lowercased; must contain `@` and a dot in
+      the domain part; unique across users (409 when taken).
+    - Rate limiting: **login only** — 5 failed attempts per 15-minute
+      sliding window, keyed by client IP + username, in-memory per server
+      process (resets on restart, not shared across workers). Blocked →
+      429; a successful login resets the counter. There is no account
+      lockout, and no rate limit on `/auth/register` or `/auth/refresh`.
+    - Length violations (username <3/>32, password <8) are rejected by
+      request validation as **422** before these rules run; everything
+      else surfaces as the enriched errors below.
+  - **Speakable auth errors** (additive; `routers/auth.py`
+    `_error_response`): enriched auth failures carry, alongside the frozen
+    `detail` string, `code` (stable machine string to branch on),
+    `spoken_message` (one plain sentence written to be read aloud), and
+    `field` (`"username" | "password" | "email" | null` — attach the
+    message to that input and move VoiceOver focus there). Codes today:
+    `username_taken` 409 · `username_invalid_format` 400 ·
+    `password_too_short` 400 · `email_taken` 409 · `email_invalid` 400 ·
+    `invalid_credentials` 401 · `rate_limited` 429. Errors without a code
+    (e.g. refresh failures) keep the plain `{"detail": ...}` body.
+    **Security invariant: no-such-user and wrong-password return identical
+    status, `detail`, `code`, and `spoken_message`** — one raise site,
+    tested in `tests/test_auth_spoken_errors.py`. Never split them.
 - Domain endpoints (see `routers/v2.py`):
   - Fitness: `POST /workouts/session/start`, `POST /workouts/voice-log`,
     `GET /workouts/session/{id}/state`

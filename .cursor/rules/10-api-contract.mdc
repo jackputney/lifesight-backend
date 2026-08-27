@@ -174,6 +174,23 @@ self-hosted (`routers/auth.py`, `shared/local_auth/`); the credential is
 Token lifetimes: access **15 minutes**, refresh **30 days**
 (`shared/local_auth/tokens.py`). `expires_in` is on every token response.
 
+Credential rules (client validates locally before calling): username is
+trimmed + lowercased server-side, then `^[a-z0-9_]{3,32}$`; password is
+**min 8 characters and nothing else** (no character classes, no maximum);
+email optional, must contain `@` + a dot in the domain, unique. Login only
+is rate limited: 5 failures / 15-minute sliding window per IP+username,
+in-memory per process → 429; success resets; no account lockout; register
+and refresh are unlimited. Length violations 422 at request validation.
+
+Speakable auth errors (additive): enriched failures carry `code`,
+`spoken_message` (one TTS-ready sentence), and `field`
+(`username|password|email|null`) alongside the frozen `detail`. Codes:
+`username_taken` 409, `username_invalid_format` 400, `password_too_short`
+400, `email_taken` 409, `email_invalid` 400, `invalid_credentials` 401,
+`rate_limited` 429. No-such-user and wrong-password are IDENTICAL in every
+response field (anti-enumeration — never split them). Un-coded errors keep
+the plain `{"detail": ...}` body.
+
 Every authenticated request resolves identity via
 `Authorization: Bearer <access token>` through `Depends(get_current_user_id)`
 in `shared/auth.py`.

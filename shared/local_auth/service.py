@@ -20,10 +20,35 @@ GENERIC_INVALID = "Invalid credentials"
 
 
 class AuthError(Exception):
-    def __init__(self, message: str, *, status_code: int = 400) -> None:
+    """Auth failure. `message` becomes the HTTP `detail` (frozen — deployed
+    clients read it). Errors a voice client should speak additionally carry:
+
+      code           stable machine-readable string the client branches on
+      spoken_message one plain sentence written to be read aloud
+      field          which input it belongs to ("username"/"password"/"email"),
+                     None when it isn't about a single field
+
+    Errors without a code keep today's plain {"detail": ...} body untouched.
+    SECURITY: no-such-user and wrong-password MUST stay one raise site with
+    identical message/code/spoken_message — anything else is a
+    user-enumeration oracle.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 400,
+        code: Optional[str] = None,
+        spoken_message: Optional[str] = None,
+        field: Optional[str] = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        self.code = code
+        self.spoken_message = spoken_message
+        self.field = field
 
 
 def normalize_username(username: str) -> str:
@@ -41,14 +66,25 @@ def validate_username(username: str) -> str:
     normalized = normalize_username(username)
     if not _USERNAME_RE.match(normalized):
         raise AuthError(
-            "Username must be 3–32 characters: lowercase letters, digits, underscore"
+            "Username must be 3–32 characters: lowercase letters, digits, underscore",
+            code="username_invalid_format",
+            spoken_message=(
+                "Usernames are 3 to 32 characters, using lowercase letters, "
+                "numbers, or underscores."
+            ),
+            field="username",
         )
     return normalized
 
 
 def validate_password(password: str) -> str:
     if len(password or "") < 8:
-        raise AuthError("Password must be at least 8 characters")
+        raise AuthError(
+            "Password must be at least 8 characters",
+            code="password_too_short",
+            spoken_message="Passwords need at least 8 characters.",
+            field="password",
+        )
     return password
 
 
@@ -57,7 +93,12 @@ def validate_email(email: Optional[str]) -> Optional[str]:
     if normalized is None:
         return None
     if "@" not in normalized or "." not in normalized.split("@")[-1]:
-        raise AuthError("Email is invalid")
+        raise AuthError(
+            "Email is invalid",
+            code="email_invalid",
+            spoken_message="That email address doesn't look valid.",
+            field="email",
+        )
     return normalized
 
 
@@ -102,9 +143,21 @@ class AuthService:
                 display_name=display,
             )
         except UsernameTakenError as exc:
-            raise AuthError("Username is already taken", status_code=409) from exc
+            raise AuthError(
+                "Username is already taken",
+                status_code=409,
+                code="username_taken",
+                spoken_message="That username is taken. Please choose another.",
+                field="username",
+            ) from exc
         except EmailTakenError as exc:
-            raise AuthError("Email is already taken", status_code=409) from exc
+            raise AuthError(
+                "Email is already taken",
+                status_code=409,
+                code="email_taken",
+                spoken_message="That email address is already in use.",
+                field="email",
+            ) from exc
         return await self._issue_for_user(user, device_name=device_name)
 
     async def login(
@@ -118,7 +171,15 @@ class AuthService:
         username_n = normalize_username(username)
         key = rate_key or username_n
         if self.rate_limiter.is_blocked(key):
-            raise AuthError("Too many login attempts. Try again later.", status_code=429)
+            raise AuthError(
+                "Too many login attempts. Try again later.",
+                status_code=429,
+                code="rate_limited",
+                spoken_message=(
+                    "Too many sign-in attempts. Please wait about fifteen "
+                    "minutes and try again."
+                ),
+            )
 
         user = await self.store.get_user_by_username(username_n)
         ok = bool(
@@ -128,7 +189,17 @@ class AuthService:
         )
         if not ok:
             self.rate_limiter.record_failure(key)
-            raise AuthError(GENERIC_INVALID, status_code=401)
+            # ONE raise site for no-such-user, wrong password, and inactive
+            # account — identical in every response field, by design.
+            raise AuthError(
+                GENERIC_INVALID,
+                status_code=401,
+                code="invalid_credentials",
+                spoken_message=(
+                    "That username and password don't match. Please check "
+                    "them and try again."
+                ),
+            )
 
         self.rate_limiter.reset(key)
         if passwords.needs_rehash(user["password_hash"]):
