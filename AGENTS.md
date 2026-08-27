@@ -18,15 +18,25 @@ is an iOS screen, not a chat mode.
 Full detail lives in `.cursor/rules/10-api-contract.mdc` and
 `docs/V2_BRAINSTORM_MAIL_CALENDAR_CONTRACT.md`. Summary:
 
-- `POST /chat {transcript, mode, conversation_id}` →
+- `POST /chat {transcript, mode, conversation_id, client_capabilities?}` →
   `{reply, mode, conversation_id, pending_action, visual_panel, research, client_actions}`
   - `visual_panel` and `research` are **optional / nullable** and separate.
     Older clients that ignore unknown fields keep working when either is null/absent.
   - `research` is for Brainstorm cited findings; see the brainstorm contract doc.
-  - `client_actions` is always an array (default `[]`). V1: `{type:"navigate",
-    target}` with closed targets `home|fitness|diet|author|brainstorm|
-    mail_calendar|settings`. Not Confirm Gate. Never `jarvis`/`health`.
-    Spoken text stays in `reply`.
+  - `client_actions` is always an array (default `[]`). Types today:
+    `{type:"navigate", target}` with closed targets `home|fitness|diet|author|
+    brainstorm|mail_calendar|settings` (never `jarvis`/`health`),
+    `{type:"open_conversation", conversation_id}`, and
+    `{type:"refresh_profile"}`. Not Confirm Gate. Spoken text stays in `reply`.
+  - `client_capabilities` (optional) is the client's complete declaration of
+    what it executes, as `family:name` tokens — e.g. `"action:navigate"`,
+    `"action:open_conversation"`, `"action:refresh_profile"`. **Absent →
+    server assumes `action:navigate` only** (the shipped iOS default).
+    Unknown tokens are ignored. The backend never emits an action type the
+    client hasn't declared, and a spoken command whose action the client
+    can't execute gets a spoken explanation, not a false acknowledgement.
+    See `shared/client_capabilities.py` and
+    `.cursor/rules/10-api-contract.mdc`.
 - `POST /confirm {action_id, approved}` → `{result}`
 - `GET /me` → `{user_id}`
 - `POST /devices`, `GET /devices`, `DELETE /devices/{device_id}` — push-token registration

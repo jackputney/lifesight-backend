@@ -21,7 +21,8 @@ Request:
 {
   "transcript": "how many sets left?",
   "mode": "fitness",
-  "conversation_id": "abc123"
+  "conversation_id": "abc123",
+  "client_capabilities": ["action:navigate"]
 }
 ```
 `mode` for active clients is one of
@@ -30,6 +31,17 @@ Request:
 hidden from `GET /modes` and the iOS UI; never silently reused for
 `mail_calendar`. `health` is retired.)
 `conversation_id` is `null` on the first message of a session.
+
+`client_capabilities` is optional — the client's **complete** declaration of
+what it executes, as `family:name` tokens (see
+`shared/client_capabilities.py`). Known today: `action:navigate`,
+`action:open_conversation`, `action:refresh_profile` (`panel:*` reserved for
+`visual_panel` gating). **Absent → the server assumes `action:navigate`
+only** — exactly the shipped iOS reality, so older clients need no change.
+Unknown tokens are ignored, never an error. The server will not emit a
+`client_actions` type the client hasn't declared; a deterministic command
+whose action the client can't execute gets a spoken explanation instead of
+an acknowledgement (never "Opening…" followed by nothing).
 
 Response:
 ```json

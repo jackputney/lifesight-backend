@@ -72,6 +72,11 @@ from shared.client_actions import (
     parse_navigate_command,
     refresh_profile_action,
 )
+from shared.client_capabilities import (
+    parse_client_capabilities,
+    unsupported_navigate_reply,
+    unsupported_open_conversation_reply,
+)
 from shared.context_budget import build_model_messages
 from shared.conversation_summary import maybe_roll_summary
 from shared.conversation_titles import title_from_user_text
@@ -233,6 +238,10 @@ class ChatRequest(BaseModel):
     transcript: str = Field(..., min_length=1)
     mode: str = "fitness"
     conversation_id: str | None = None
+    # Optional complete declaration of what this client executes (see
+    # shared/client_capabilities.py for the token grammar). Absent → the
+    # legacy default {action:navigate}; unknown tokens are ignored.
+    client_capabilities: list[str] | None = None
     # NOTE: user_id is NOT a request field — identity comes from the auth
     # token via Depends(get_current_user_id), so a client can never claim to
     # be another user.
@@ -671,6 +680,12 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
             ),
         )
 
+    # What can this client actually execute? Absent field → the legacy
+    # default {action:navigate}. An intent whose action the client would
+    # discard must NOT produce an acknowledgement — a spoken "Opening…"
+    # followed by nothing happening is the failure mode this exists to kill.
+    capabilities = parse_client_capabilities(req.client_capabilities)
+
     # History reopen (open_conversation) before screen navigate — more specific.
     open_intent = parse_open_conversation_command(req.transcript)
     if open_intent is not None:
@@ -681,6 +696,18 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         await _maybe_set_title(
             conversation_id, mode=mode, user_text=req.transcript
         )
+        if not capabilities.supports_action("open_conversation"):
+            reply = unsupported_open_conversation_reply()
+            await db.append_message(conversation_id, "assistant", reply)
+            return ChatResponse(
+                reply=reply,
+                mode=mode,
+                conversation_id=conversation_id,
+                pending_action=None,
+                visual_panel=None,
+                research=None,
+                client_actions=empty_client_actions(),
+            )
         bounds = day_bounds_utc(open_intent.day)
         started_after = bounds[0] if bounds else None
         started_before = bounds[1] if bounds else None
@@ -725,7 +752,14 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         await _maybe_set_title(
             conversation_id, mode=mode, user_text=req.transcript
         )
-        if navigate.target is not None:
+        if navigate.target is not None and not capabilities.supports_action(
+            "navigate"
+        ):
+            # Client declared it executes no navigate actions — say so
+            # instead of acknowledging a switch that won't happen.
+            reply = unsupported_navigate_reply()
+            actions = empty_client_actions()
+        elif navigate.target is not None:
             reply = navigate_acknowledgement(navigate.target)
             actions = [navigate_action(navigate.target)]
         else:
@@ -863,7 +897,9 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         pending_action=pending_action,
         visual_panel=visual_panel,
         research=research,
-        client_actions=client_actions,
+        # Tool-driven actions (refresh_profile today) are hints, not spoken
+        # promises — dropping ones the client can't execute is safe.
+        client_actions=capabilities.filter_actions(client_actions),
     )
 
 
