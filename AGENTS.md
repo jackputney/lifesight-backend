@@ -18,15 +18,25 @@ is an iOS screen, not a chat mode.
 Full detail lives in `.cursor/rules/10-api-contract.mdc` and
 `docs/V2_BRAINSTORM_MAIL_CALENDAR_CONTRACT.md`. Summary:
 
-- `POST /chat {transcript, mode, conversation_id}` →
+- `POST /chat {transcript, mode, conversation_id, client_capabilities?}` →
   `{reply, mode, conversation_id, pending_action, visual_panel, research, client_actions}`
   - `visual_panel` and `research` are **optional / nullable** and separate.
     Older clients that ignore unknown fields keep working when either is null/absent.
   - `research` is for Brainstorm cited findings; see the brainstorm contract doc.
-  - `client_actions` is always an array (default `[]`). V1: `{type:"navigate",
-    target}` with closed targets `home|fitness|diet|author|brainstorm|
-    mail_calendar|settings`. Not Confirm Gate. Never `jarvis`/`health`.
-    Spoken text stays in `reply`.
+  - `client_actions` is always an array (default `[]`). Types today:
+    `{type:"navigate", target}` with closed targets `home|fitness|diet|author|
+    brainstorm|mail_calendar|settings` (never `jarvis`/`health`),
+    `{type:"open_conversation", conversation_id}`, and
+    `{type:"refresh_profile"}`. Not Confirm Gate. Spoken text stays in `reply`.
+  - `client_capabilities` (optional) is the client's complete declaration of
+    what it executes, as `family:name` tokens — e.g. `"action:navigate"`,
+    `"action:open_conversation"`, `"action:refresh_profile"`. **Absent →
+    server assumes `action:navigate` only** (the shipped iOS default).
+    Unknown tokens are ignored. The backend never emits an action type the
+    client hasn't declared, and a spoken command whose action the client
+    can't execute gets a spoken explanation, not a false acknowledgement.
+    See `shared/client_capabilities.py` and
+    `.cursor/rules/10-api-contract.mdc`.
 - `POST /confirm {action_id, approved}` → `{result}`
 - `GET /me` → `{user_id}`
 - `POST /devices`, `GET /devices`, `DELETE /devices/{device_id}` — push-token registration
@@ -36,14 +46,58 @@ Full detail lives in `.cursor/rules/10-api-contract.mdc` and
 - `GET /health` → `{status: "ok"}`
 - `POST /voice/speech` `{text}` → streamed `audio/mpeg` (ElevenLabs server-side;
   requires Bearer JWT + `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID`)
-- Auth (proxied so iOS never holds Supabase keys):
-  - `POST /auth/signup` `{email, password}` → session tokens + `user_id`
-  - `POST /auth/login` `{email, password}` → session tokens + `user_id`
-  - `POST /auth/magic-link` `{email}` → ack (email sent)
-  - `POST /auth/apple` `{id_token, nonce?}` → session tokens + `user_id`
-  - All other routes: `Authorization: Bearer <token>` via
-    `Depends(get_current_user_id)` (`shared/auth.py`). `AUTH_MODE=dev` (default)
-    resolves to a fixed dev UUID; `AUTH_MODE=real` verifies a Supabase JWT.
+- Auth (self-hosted username/password — `routers/auth.py`,
+  `shared/local_auth/`; Supabase Auth / Sign in with Apple / magic link were
+  retired and their helpers deleted):
+  - Credential is `username` (3–32 chars), NOT email; `email` is optional.
+  - `POST /auth/register` `{username, password, email?, display_name?}` →
+    `{access_token, refresh_token, expires_in, user}`
+  - `POST /auth/login` `{username, password}` → same token shape
+  - `POST /auth/refresh` `{refresh_token}` → same token shape. Refresh
+    ROTATES: the old refresh token is invalidated on use
+    (`store.rotate_session_refresh`).
+  - `POST /auth/logout` (this session), `POST /auth/logout-all` (all sessions)
+  - `GET /auth/me`, `PATCH /auth/me` (display_name / email), `GET /auth/protected`
+  - Token lifetimes (`shared/local_auth/tokens.py`): access **15 min**,
+    refresh **30 days**; `expires_in` is returned on every token response.
+  - All other routes: `Authorization: Bearer <access token>` via
+    `Depends(get_current_user_id)` (`shared/auth.py`). `AUTH_MODE=dev`
+    (default) resolves to a fixed dev UUID; `AUTH_MODE=self` verifies the
+    self-hosted JWT (required in staging/production).
+  - Identity backing is `public.users`, not Supabase `auth.users` —
+    migration `007_identity_rewire_public_users.sql`.
+  - **Credential rules — validate these client-side before the network call**
+    (source of truth: `shared/local_auth/service.py`; a blind user should
+    not wait on a round trip to learn a username was too short):
+    - Username: trimmed and lowercased by the server, then must match
+      `^[a-z0-9_]{3,32}$` — 3–32 chars, lowercase letters / digits /
+      underscore only. "Alice" is accepted and becomes "alice".
+    - Password: **minimum 8 characters — that is the entire policy.** No
+      required character classes, no maximum, no complexity rules.
+      (Server-side: Argon2id hashing; transparently rehashed on login.)
+    - Email (optional): trimmed/lowercased; must contain `@` and a dot in
+      the domain part; unique across users (409 when taken).
+    - Rate limiting: **login only** — 5 failed attempts per 15-minute
+      sliding window, keyed by client IP + username, in-memory per server
+      process (resets on restart, not shared across workers). Blocked →
+      429; a successful login resets the counter. There is no account
+      lockout, and no rate limit on `/auth/register` or `/auth/refresh`.
+    - Length violations (username <3/>32, password <8) are rejected by
+      request validation as **422** before these rules run; everything
+      else surfaces as the enriched errors below.
+  - **Speakable auth errors** (additive; `routers/auth.py`
+    `_error_response`): enriched auth failures carry, alongside the frozen
+    `detail` string, `code` (stable machine string to branch on),
+    `spoken_message` (one plain sentence written to be read aloud), and
+    `field` (`"username" | "password" | "email" | null` — attach the
+    message to that input and move VoiceOver focus there). Codes today:
+    `username_taken` 409 · `username_invalid_format` 400 ·
+    `password_too_short` 400 · `email_taken` 409 · `email_invalid` 400 ·
+    `invalid_credentials` 401 · `rate_limited` 429. Errors without a code
+    (e.g. refresh failures) keep the plain `{"detail": ...}` body.
+    **Security invariant: no-such-user and wrong-password return identical
+    status, `detail`, `code`, and `spoken_message`** — one raise site,
+    tested in `tests/test_auth_spoken_errors.py`. Never split them.
 - Domain endpoints (see `routers/v2.py`):
   - Fitness: `POST /workouts/session/start`, `POST /workouts/voice-log`,
     `GET /workouts/session/{id}/state`
@@ -54,7 +108,9 @@ Full detail lives in `.cursor/rules/10-api-contract.mdc` and
   - Mail & Calendar: Google-first under `mail_calendar` (later slices)
 
 ## Resolved product decisions (v2 — do not re-litigate mid-build)
-1. Auth: email/password (or magic link) **and** Sign in with Apple.
+1. Auth: self-hosted username/password (`/auth/register` + `/auth/login` +
+   rotating `/auth/refresh`). Supersedes the earlier email/magic-link +
+   Sign in with Apple decision — those were retired before launch.
 2. Modes: ordered `fitness` / `diet` / `author` / `brainstorm` / `mail_calendar`;
    `health` retired; `jarvis` legacy-isolated.
 3. Author: Postgres manuscripts/chapters/scenes — Google Docs abandoned on this branch.

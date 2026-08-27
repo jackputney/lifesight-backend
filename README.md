@@ -1,11 +1,12 @@
 # Lifesight Backend — Auth, Devices, Conversation Memory & Confirm Gate
 
 Every route now resolves identity via `Depends(get_current_user_id)`
-(`shared/auth.py`) instead of trusting a client-supplied `user_id`. Auth is
-stubbed: `AUTH_MODE=dev` (the default) resolves every request to a fixed dev
-UUID; `AUTH_MODE=real` verifies a Supabase-issued JWT. Swapping modes touches
-only `shared/auth.py` — see that file and `CONTEXT.md` for the frozen auth
-decision (Supabase + Sign in with Apple).
+(`shared/auth.py`) instead of trusting a client-supplied `user_id`.
+`AUTH_MODE=dev` (the default) resolves every request to a fixed dev UUID;
+`AUTH_MODE=self` verifies a self-hosted JWT minted by `routers/auth.py`
+(username/password — see `shared/local_auth/` and `CONTEXT.md` for the
+current auth decision; the earlier Supabase + Sign in with Apple design is
+retired).
 
 On top of that: `/chat` takes a `conversation_id` and keeps multi-turn history
 per conversation (in-memory, `CONVERSATIONS` in `main.py`, scoped to the
@@ -53,7 +54,8 @@ Confirm Gate, sync policy for health logs vs. the manuscript).
    Then open `.env` and replace the placeholder with your real Anthropic
    API key (starts with `sk-ant-...`). Get one from [console.anthropic.com](https://console.anthropic.com)
    if you don't have one yet. Leave `AUTH_MODE` unset (defaults to `dev`) unless
-   you're specifically testing real Supabase JWT verification.
+   you're specifically testing self-hosted JWT verification (`AUTH_MODE=self`
+   with `AUTH_JWT_SECRET`).
 
    Also set `DATABASE_URL` — the server won't start without it. Get it from
    the Supabase dashboard: **Connect** (top of the project page) → **Connection
@@ -68,9 +70,9 @@ Confirm Gate, sync policy for health logs vs. the manuscript).
    python scripts/run_migrations.py --seed-dev-user
    ```
 
-   `--seed-dev-user` inserts the fixed `AUTH_MODE=dev` UUID into `auth.users`
+   `--seed-dev-user` inserts the fixed `AUTH_MODE=dev` UUID into `public.users`
    so foreign keys resolve during local dev. Skip that flag on a production
-   project — there, real rows come from Sign in with Apple.
+   project — there, real rows come from `POST /auth/register`.
 
 4. Load the `.env` file before running (FastAPI doesn't do this
    automatically) — the easiest way is to export it in your shell:
@@ -216,7 +218,7 @@ Should return: `{"status":"ok"}` and `{"modes":["author","health","jarvis"]}`
 
 ```
 main.py                    # /chat, /confirm, /me, /devices, MODE_REGISTRY
-shared/auth.py              # get_current_user_id (AUTH_MODE=dev|real)
+shared/auth.py              # get_current_user_id (AUTH_MODE=dev|self)
 shared/db.py                # asyncpg pool + every SQL query (routes never touch SQL)
 shared/identity.py          # Olivia shared preamble
 scripts/run_migrations.py   # applies migrations/*.sql to DATABASE_URL
@@ -284,6 +286,6 @@ repository:
   `requirements.txt` (`pip install -r requirements.txt` again).
 - **Port 8000 already in use** → another process is using it; either stop
   it or run `uvicorn main:app --reload --port 8001` instead.
-- **401 "Missing bearer token"** → you set `AUTH_MODE=real` without sending
-  an `Authorization: Bearer <token>` header, or without `SUPABASE_JWT_SECRET`
+- **401 "Missing bearer token"** → you set `AUTH_MODE=self` without sending
+  an `Authorization: Bearer <token>` header, or without `AUTH_JWT_SECRET`
   configured. Unset `AUTH_MODE` (or set it to `dev`) for local testing.

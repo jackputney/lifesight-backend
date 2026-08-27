@@ -18,6 +18,7 @@ from shared.local_auth import passwords
 from shared.local_auth.rate_limit import LoginRateLimiter
 from shared.local_auth.store import use_memory_store
 from shared.local_auth.tokens import ACCESS_AUD
+from shared.profile_schema import empty_profile
 
 
 def _env(**overrides: str):
@@ -310,7 +311,143 @@ class SelfHostedAuthTests(unittest.TestCase):
                     )
                     self.assertEqual(still.status_code, 429)
 
-    def test_15_production_refuses_dev_auth_bypass(self):
+    def test_15_chat_round_trip_creates_conversation_for_self_hosted_user(self):
+        """The post-identity-rewire conversation-write path, end to end:
+        register → /chat with the self-hosted access token → conversation
+        created and owned by that user → reuse of the returned
+        conversation_id resolves to the same conversation."""
+        convos: dict[str, dict] = {}
+
+        async def _create(conversation_id, user_id, mode, title=None):
+            convos[conversation_id] = {
+                "user_id": user_id,
+                "mode": mode,
+                "summary_text": None,
+                "summary_through_seq": None,
+            }
+
+        async def _get(conversation_id):
+            return convos.get(conversation_id)
+
+        model_turn = AsyncMock(return_value=("Sets and reps explained.", None, None, []))
+        with _env(ANTHROPIC_API_KEY="unittest-placeholder"):  # pragma: allowlist secret
+            with (
+                patch("shared.db.create_conversation", side_effect=_create),
+                patch("shared.db.get_conversation", side_effect=_get),
+                patch("shared.db.load_messages_with_seq", new_callable=AsyncMock, return_value=[]),
+                patch("shared.db.append_message", new_callable=AsyncMock) as append,
+                patch("shared.db.set_conversation_title_if_empty", new_callable=AsyncMock),
+                patch("main._run_model_turn", model_turn),
+                patch(
+                    "main.get_profile",
+                    new_callable=AsyncMock,
+                    return_value=empty_profile("00000000-0000-4000-8000-000000000001"),
+                ),
+                self._client() as client,
+            ):
+                reg = self._register(client).json()
+                user_id = reg["user"]["id"]
+                headers = {"Authorization": f"Bearer {reg['access_token']}"}
+
+                first = client.post(
+                    "/chat",
+                    json={
+                        "transcript": "What does progressive overload mean?",
+                        "mode": "fitness",
+                        "conversation_id": None,
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(first.status_code, 200, first.text)
+                body = first.json()
+                conversation_id = body["conversation_id"]
+                self.assertEqual(body["reply"], "Sets and reps explained.")
+                # The conversation row was written with the SELF-HOSTED user's
+                # id — the exact path that 500'd before the identity rewire.
+                self.assertIn(conversation_id, convos)
+                self.assertEqual(convos[conversation_id]["user_id"], user_id)
+                # User + assistant messages persisted against that conversation.
+                appended_convos = {c.args[0] for c in append.await_args_list}
+                self.assertEqual(appended_convos, {conversation_id})
+
+                second = client.post(
+                    "/chat",
+                    json={
+                        "transcript": "And how do I apply it?",
+                        "mode": "fitness",
+                        "conversation_id": conversation_id,
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(second.status_code, 200, second.text)
+                self.assertEqual(second.json()["conversation_id"], conversation_id)
+                # Reuse resolved the existing row — no second conversation.
+                self.assertEqual(len(convos), 1)
+                self.assertEqual(model_turn.await_count, 2)
+
+    def test_16_chat_conversation_is_owner_scoped_across_self_hosted_users(self):
+        convos: dict[str, dict] = {}
+
+        async def _create(conversation_id, user_id, mode, title=None):
+            convos[conversation_id] = {
+                "user_id": user_id,
+                "mode": mode,
+                "summary_text": None,
+                "summary_through_seq": None,
+            }
+
+        async def _get(conversation_id):
+            return convos.get(conversation_id)
+
+        with _env(ANTHROPIC_API_KEY="unittest-placeholder"):  # pragma: allowlist secret
+            with (
+                patch("shared.db.create_conversation", side_effect=_create),
+                patch("shared.db.get_conversation", side_effect=_get),
+                patch("shared.db.load_messages_with_seq", new_callable=AsyncMock, return_value=[]),
+                patch("shared.db.append_message", new_callable=AsyncMock),
+                patch("shared.db.set_conversation_title_if_empty", new_callable=AsyncMock),
+                patch(
+                    "main._run_model_turn",
+                    new_callable=AsyncMock,
+                    return_value=("Reply.", None, None, []),
+                ),
+                patch(
+                    "main.get_profile",
+                    new_callable=AsyncMock,
+                    return_value=empty_profile("00000000-0000-4000-8000-000000000001"),
+                ),
+                self._client() as client,
+            ):
+                alice = self._register(client, username="alice", email="a@example.com").json()
+                bob = self._register(client, username="bob", email="b@example.com").json()
+                first = client.post(
+                    "/chat",
+                    json={"transcript": "Hello there.", "mode": "fitness", "conversation_id": None},
+                    headers={"Authorization": f"Bearer {alice['access_token']}"},
+                )
+                self.assertEqual(first.status_code, 200, first.text)
+                conversation_id = first.json()["conversation_id"]
+                stolen = client.post(
+                    "/chat",
+                    json={
+                        "transcript": "Continue.",
+                        "mode": "fitness",
+                        "conversation_id": conversation_id,
+                    },
+                    headers={"Authorization": f"Bearer {bob['access_token']}"},
+                )
+        self.assertEqual(stolen.status_code, 403)
+
+    def test_17_chat_without_token_rejected_in_self_mode(self):
+        with _env():
+            with self._client() as client:
+                resp = client.post(
+                    "/chat",
+                    json={"transcript": "Hello.", "mode": "fitness", "conversation_id": None},
+                )
+        self.assertEqual(resp.status_code, 401)
+
+    def test_18_production_refuses_dev_auth_bypass(self):
         with _env(
             AUTH_MODE="dev",
             APP_ENV="production",
