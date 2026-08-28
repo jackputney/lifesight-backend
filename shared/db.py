@@ -471,6 +471,41 @@ async def set_conversation_title_if_empty(conversation_id: str, title: str) -> N
     )
 
 
+async def rename_conversation(
+    conversation_id: str, user_id: str, title: str
+) -> Optional[dict]:
+    """Owner-scoped rename. Returns the updated row, or None when the
+    conversation doesn't exist or belongs to someone else (the router
+    collapses both to 404 — never confirm a foreign id exists)."""
+    row = await pool().fetchrow(
+        """
+        UPDATE conversations
+        SET title = $3
+        WHERE id = $1::uuid AND user_id = $2::uuid
+        RETURNING id, user_id, mode, title, started_at, last_message_at, created_at
+        """,
+        conversation_id,
+        user_id,
+        title,
+    )
+    return dict(row) if row else None
+
+
+async def delete_conversation(conversation_id: str, user_id: str) -> bool:
+    """Owner-scoped hard delete. Messages cascade (ON DELETE CASCADE);
+    rows in other tables that reference the conversation are SET NULL."""
+    row = await pool().fetchrow(
+        """
+        DELETE FROM conversations
+        WHERE id = $1::uuid AND user_id = $2::uuid
+        RETURNING id
+        """,
+        conversation_id,
+        user_id,
+    )
+    return row is not None
+
+
 async def update_conversation_summary(
     conversation_id: str,
     *,

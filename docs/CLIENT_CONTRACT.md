@@ -1,0 +1,110 @@
+# LifeSight Client Contract
+
+Authoritative client-facing contract for `lifesight-backend`. Rules of this
+file:
+
+- **Anything that changes client-visible behavior lands here in the same
+  commit as the behavior.** Prose anywhere else (AGENTS.md, CONTEXT.md,
+  reconciliation pages) is orientation, not contract; where they disagree,
+  this file wins.
+- Every response shape here is additive-stable: fields are never removed or
+  renamed; clients must ignore unknown fields.
+- All endpoints below require `Authorization: Bearer <access token>` unless
+  stated otherwise.
+
+## Conversation history
+
+Persisted per user. Backing: `routers/conversations.py`, `shared/db.py`.
+
+### Ownership and errors — read this first
+
+Every conversation route collapses "does not exist" and "belongs to another
+user" into the **same 404** `{"detail": "conversation not found"}`. This is
+deliberate anti-enumeration: the API never confirms that a foreign
+conversation id exists, so there is no 403 on these routes. A malformed
+(non-UUID) id is a 400. (`POST /chat` predates this rule and returns 403 for
+a foreign id — frozen, do not copy it for new surfaces.)
+
+### `GET /conversations?limit=<1..50>&cursor=<opaque>`
+
+Returns `{"conversations": [...], "next_cursor": <string | null>}`.
+
+- Ordering: most recently active first — by `last_message_at`, falling back
+  to `created_at` for empty conversations; newest-id tiebreak. Stable under
+  pagination.
+- `limit` defaults to 20, max 50.
+- `next_cursor` is an **opaque token**: pass it back verbatim to fetch the
+  next page; `null` means no more pages. Never parse or construct it — its
+  format may change without notice. An invalid cursor is a 400.
+
+Each row carries everything needed to render a list cell:
+
+```json
+{
+  "id": "<uuid>",
+  "mode": "fitness",
+  "title": "Leg day and knee pain",
+  "created_at": "<iso8601>",
+  "started_at": "<iso8601>",
+  "updated_at": "<iso8601>",
+  "last_message_at": "<iso8601 | null>"
+}
+```
+
+- `title` is **always a non-empty string** — never null. Precedence:
+  a user-set title (rename, below) → an auto-title from the first
+  substantive user message (max 60 chars, truncated with `…`) → the
+  fallback `"<Mode> chat"` (e.g. `"Fitness chat"`). Clients never need
+  their own placeholder.
+- `updated_at` is the display timestamp for the row (`last_message_at`,
+  falling back to `created_at`). `last_message_at` is null for a
+  conversation with no messages yet.
+- `mode` is the conversation's stored mode and **may be a key not present
+  in `GET /modes`**: historical conversations can carry `checkin`, retired
+  or hidden modes. Render the title regardless and fall back to a generic
+  icon for an unknown mode. Reopening the conversation via `/chat` answers
+  in this stored mode, whatever the request says.
+
+### `GET /conversations/{id}`
+
+One conversation, same shape as a list row. 404 rules above.
+
+### `GET /conversations/{id}/messages?limit=<1..100>&before_seq=<int>`
+
+Returns `{"conversation_id", "mode", "messages": [...]}` where each message
+is `{"seq", "role", "content", "created_at"}`.
+
+- Without `before_seq`: the **most recent** `limit` messages (default 50),
+  returned in **ascending `seq` order** — ready to render top-to-bottom.
+- To page older history: pass `before_seq` = the smallest `seq` you already
+  have. An empty `messages` array means you have reached the beginning.
+- `seq` starts at 0 and is contiguous per conversation. `role` is
+  `"user" | "assistant"`. `content` is JSON — today always a string, but
+  decode it as "any JSON value" and render non-strings as their text form.
+
+### `PATCH /conversations/{id}` — rename
+
+Body `{"title": "<string>"}`. Server trims whitespace; after trimming the
+title must be 1–60 characters (60 = the same cap as auto-titles). Longer is
+a 422 from request validation, blank-after-trim is a 400 — validate locally
+before calling. Returns the updated conversation row. The renamed title
+permanently wins over auto-titling; there is no "reset to auto" — rename
+again instead.
+
+### `DELETE /conversations/{id}`
+
+Returns `{"deleted": true}`. Hard delete: the conversation and **all its
+messages are gone immediately** and do not appear in any list or fetch
+afterward (404). Two consequences the client must handle:
+
+- **The id is not reserved after deletion.** `POST /chat` with a deleted
+  conversation's id silently creates a brand-new empty conversation under
+  that same id (that is `/chat`'s frozen unknown-id behavior). After a
+  delete, drop the id client-side; never reuse it.
+- A pending Confirm Gate action created in that conversation survives the
+  delete (it is detached, not cancelled) and can still be confirmed until
+  its 10-minute TTL expires.
+
+Deletion is irreversible and should sit behind the client's own
+confirmation UX. It is a client-initiated REST call, not a Confirm Gate
+flow — the spoken confirm belongs to the client here.
