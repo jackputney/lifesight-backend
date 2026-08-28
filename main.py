@@ -57,6 +57,8 @@ from routers.v2 import router as v2_router
 from routers.voice import router as voice_router
 from shared.mail_calendar.tools import (
     execute_mail_calendar_action,
+    run_list_gmail_messages,
+    run_read_gmail_message,
     run_list_calendar_events,
 )
 from shared import db
@@ -103,6 +105,7 @@ from shared.profile_schema import compact_profile_for_context
 from shared.profile_service import get_profile
 from shared.prompt_overrides import load_active_customization_block
 from shared.tool_rounds import persist_tool_round
+from shared.spoken_errors import SpokenHTTPException, spoken_error_body
 from shared.visual_panels import (
     VisualPanel,
     exercise_visual_panel,
@@ -165,8 +168,18 @@ app.add_middleware(HealthKitSyncBodyLimitMiddleware)
 async def database_unavailable_handler(request: Request, exc: db.DatabaseUnavailableError):
     return JSONResponse(
         status_code=503,
-        content={"detail": "Database temporarily unavailable"},
+        content=spoken_error_body(
+            "Database temporarily unavailable", "service_unavailable"
+        ),
         headers={"X-Request-ID": db.request_id_var.get()},
+    )
+
+
+@app.exception_handler(SpokenHTTPException)
+async def spoken_http_exception_handler(request: Request, exc: SpokenHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=spoken_error_body(str(exc.detail), exc.code),
     )
 
 
@@ -430,6 +443,28 @@ async def _run_tool(
             )
         return result_text, None, None, []
 
+    if name in ("list_gmail_messages", "read_gmail_message"):
+        if mode != "mail_calendar":
+            return (
+                f"Error: {name} is only available in mail_calendar mode.",
+                None,
+                None,
+                [],
+            )
+        runner = (
+            run_list_gmail_messages
+            if name == "list_gmail_messages"
+            else run_read_gmail_message
+        )
+        try:
+            result_text = await runner(user_id, tool_input)
+        except Exception:
+            result_text = (
+                "Error [provider_unavailable]: Gmail is temporarily "
+                "unavailable. Try again shortly."
+            )
+        return result_text, None, None, []
+
     if name == "get_recent_health_data":
         if mode not in ("fitness", "diet"):
             return (
@@ -602,11 +637,13 @@ async def health_db():
     """Liveness of the global asyncpg pool (SELECT 1)."""
     try:
         result = await db.check_db()
-    except db.DatabaseUnavailableError as exc:
-        raise HTTPException(
+    except db.DatabaseUnavailableError:
+        return JSONResponse(
             status_code=503,
-            detail="Database temporarily unavailable",
-        ) from exc
+            content=spoken_error_body(
+                "Database temporarily unavailable", "service_unavailable"
+            ),
+        )
     return {
         "status": result["status"],
         "pool_size": result["pool_size"],
@@ -895,7 +932,9 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         mode=mode,
         conversation_id=conversation_id,
         pending_action=pending_action,
-        visual_panel=visual_panel,
+        # Panels are gated on the client's panel:* declaration; the spoken
+        # reply always stands alone, so suppression loses nothing.
+        visual_panel=capabilities.filter_panel(visual_panel),
         research=research,
         # Tool-driven actions (refresh_profile today) are hints, not spoken
         # promises — dropping ones the client can't execute is safe.

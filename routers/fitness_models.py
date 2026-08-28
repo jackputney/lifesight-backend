@@ -87,6 +87,12 @@ class SetLogOut(BaseModel):
     set_number: int
     reps: Optional[int] = None
     weight: Optional[float] = None
+    # Frozen (docs/CLIENT_CONTRACT.md): always present. weight is in
+    # weight_unit units, exactly as entered; load_type gives its meaning.
+    weight_unit: Literal["lb", "kg"] = "lb"
+    load_type: Literal[
+        "external", "bodyweight", "weighted_bodyweight", "assistance"
+    ] = "external"
     source: str
     completed_at: Optional[str] = None
     exercise_name: Optional[str] = None
@@ -138,6 +144,7 @@ class PersonalRecordOut(BaseModel):
     exercise_id: str
     rep_range: int
     weight: float
+    weight_unit: Literal["lb", "kg"] = "lb"
     achieved_at: Optional[str] = None
     exercise_name: Optional[str] = None
 

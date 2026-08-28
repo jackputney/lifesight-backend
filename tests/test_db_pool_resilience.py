@@ -291,7 +291,12 @@ class HealthDbRouteTests(unittest.TestCase):
                                 headers={"X-Request-ID": "client-rid-9"},
                             )
         self.assertEqual(resp.status_code, 503)
-        self.assertEqual(resp.json(), {"detail": "Database temporarily unavailable"})
+        body = resp.json()
+        # detail stays the sanitized frozen string; the speakable fields are
+        # additive (docs/CLIENT_CONTRACT.md § Speakable errors).
+        self.assertEqual(body["detail"], "Database temporarily unavailable")
+        self.assertEqual(body["code"], "service_unavailable")
+        self.assertTrue(body["spoken_message"])
         self.assertNotIn("ENOTFOUND", resp.text)
         self.assertNotIn("postgres.example", resp.text)
         self.assertEqual(resp.headers.get("X-Request-ID"), "client-rid-9")

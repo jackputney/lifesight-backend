@@ -9,20 +9,15 @@ from __future__ import annotations
 from typing import Iterable
 
 # Closed set of GRANTABLE capability ids. Order is stable for status JSON.
-# gmail_read is deliberately absent: no Gmail read tool is exposed in
-# mail_calendar mode, and walking a user through an OAuth consent screen for
-# a scope nothing reads is worse than not offering it.
+# gmail_read is grantable again: mail_calendar mode now exposes real read
+# tools (list_gmail_messages / read_gmail_message) that consume the scope.
 CAPABILITY_IDS: tuple[str, ...] = (
     "google_identity",
     "calendar",
     "gmail_send",
+    "gmail_read",
 )
 
-# Kept for when a Gmail read tool is actually scoped: re-add "gmail_read" to
-# CAPABILITY_IDS and CAPABILITY_SCOPES using this constant. Until then,
-# /start rejects it and /status does not report it; require_capability still
-# recognizes it (below) so the dormant GmailService read guard keeps failing
-# with insufficient_scope rather than an unknown-capability error.
 GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 # TestFlight initial grant: identity + calendar (read/write events).
@@ -37,11 +32,12 @@ CAPABILITY_SCOPES: dict[str, tuple[str, ...]] = {
     # Events scope covers list + create + update + delete for primary calendar.
     "calendar": ("https://www.googleapis.com/auth/calendar.events",),
     "gmail_send": ("https://www.googleapis.com/auth/gmail.send",),
+    "gmail_read": (GMAIL_READ_SCOPE,),
 }
 
-# Scopes that imply a capability is granted (any match → true). Superset of
-# the grantable set: includes dormant gmail_read so require_capability can
-# still gate code paths on it.
+# Scopes that imply a capability is granted (any match → true). May be a
+# superset of the grantable set so require_capability can gate dormant
+# capabilities without an unknown-capability error.
 _CAPABILITY_REQUIRED_SCOPES: dict[str, frozenset[str]] = {
     "google_identity": frozenset(
         {
@@ -80,12 +76,9 @@ def normalize_capabilities(raw: Iterable[str] | None) -> list[str]:
             items = list(DEFAULT_START_CAPABILITIES)
     unknown = [c for c in items if c not in CAPABILITY_SCOPES]
     if unknown:
-        detail = "Unknown capabilities: " + ", ".join(sorted(set(unknown)))
-        if "gmail_read" in unknown:
-            detail += (
-                " (gmail_read is not grantable — no Gmail read tool exists yet)"
-            )
-        raise UnknownCapabilityError(detail)
+        raise UnknownCapabilityError(
+            "Unknown capabilities: " + ", ".join(sorted(set(unknown)))
+        )
     requested = set(items)
     requested.add("google_identity")  # always required for connection identity
     return [cap for cap in CAPABILITY_IDS if cap in requested]
@@ -155,9 +148,9 @@ def capabilities_from_scopes(granted_scopes: Iterable[str] | None) -> dict[str, 
 def require_capability(granted_scopes: Iterable[str] | None, capability: str) -> None:
     """Gate an operation on a capability.
 
-    Checks the KNOWN superset (_CAPABILITY_REQUIRED_SCOPES), not just the
-    grantable set — dormant gmail_read still resolves to insufficient_scope
-    here instead of an unknown-capability error.
+    Checks the KNOWN set (_CAPABILITY_REQUIRED_SCOPES), which may exceed the
+    grantable set — a dormant capability resolves to insufficient_scope here
+    instead of an unknown-capability error.
     """
     from shared.google.errors import GoogleFailureState, GoogleIntegrationError
 

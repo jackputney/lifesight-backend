@@ -35,8 +35,8 @@ Full detail lives in `.cursor/rules/10-api-contract.mdc` and
     Unknown tokens are ignored. The backend never emits an action type the
     client hasn't declared, and a spoken command whose action the client
     can't execute gets a spoken explanation, not a false acknowledgement.
-    See `shared/client_capabilities.py` and
-    `.cursor/rules/10-api-contract.mdc`.
+    `panel:*` tokens gate which `visual_panel` types /chat emits (absent →
+    always null). Full rules: `docs/CLIENT_CONTRACT.md`.
 - `POST /confirm {action_id, approved}` → `{result}`
 - `GET /me` → `{user_id}`
 - `POST /devices`, `GET /devices`, `DELETE /devices/{device_id}` — push-token registration

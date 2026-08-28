@@ -42,6 +42,16 @@ MAX_CHECKIN_DAYS = 14
 DEFAULT_CHECKIN_LIMIT = 14
 
 
+WEIGHT_UNITS = ("lb", "kg")
+LOAD_TYPES = ("external", "bodyweight", "weighted_bodyweight", "assistance")
+_KG_PER_LB = 0.45359237
+
+
+def kg_equivalent(weight: float, unit: str) -> float:
+    """Comparison basis for PRs across units. Storage is never converted."""
+    return float(weight) if unit == "kg" else float(weight) * _KG_PER_LB
+
+
 class DuplicateSetError(Exception):
     """(session, exercise, set_number) already exists."""
 
@@ -164,6 +174,8 @@ def serialize_set(row: dict, *, exercise_name: Optional[str] = None) -> dict:
         "set_number": int(row["set_number"]),
         "reps": row.get("reps"),
         "weight": float(row["weight"]) if row.get("weight") is not None else None,
+        "weight_unit": row.get("weight_unit") or "lb",
+        "load_type": row.get("load_type") or "external",
         "source": row.get("source") or "voice",
         "completed_at": _iso(row.get("completed_at")),
     }
@@ -178,6 +190,7 @@ def serialize_pr(row: dict, *, exercise_name: Optional[str] = None) -> dict:
         "exercise_id": str(row["exercise_id"]),
         "rep_range": int(row["rep_range"]),
         "weight": float(row["weight"]),
+        "weight_unit": row.get("weight_unit") or "lb",
         "achieved_at": _iso(row.get("achieved_at")),
     }
     if exercise_name is not None:
@@ -757,6 +770,7 @@ async def list_set_logs(session_id: str, user_id: str) -> list[dict]:
     rows = await db.pool().fetch(
         """
         SELECT id, user_id, session_id, exercise_id, set_number, reps, weight,
+               weight_unit, load_type,
                completed_at, source
         FROM set_logs
         WHERE session_id = $1::uuid AND user_id = $2::uuid
@@ -776,6 +790,8 @@ async def insert_set_log(
     reps: Optional[int],
     weight: Optional[float],
     source: str = "voice",
+    weight_unit: str = "lb",
+    load_type: str = "external",
 ) -> dict:
     session_id = normalized_uuid(session_id)
     exercise_id = normalized_uuid(exercise_id)
@@ -791,6 +807,8 @@ async def insert_set_log(
         "set_number": int(set_number),
         "reps": reps,
         "weight": weight,
+        "weight_unit": weight_unit,
+        "load_type": load_type,
         "completed_at": now,
         "source": source,
     }
@@ -808,11 +826,12 @@ async def insert_set_log(
         inserted = await db.pool().fetchrow(
             """
             INSERT INTO set_logs (
-                id, user_id, session_id, exercise_id, set_number, reps, weight, source
+                id, user_id, session_id, exercise_id, set_number, reps, weight,
+                source, weight_unit, load_type
             )
-            VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8)
+            VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10)
             RETURNING id, user_id, session_id, exercise_id, set_number, reps, weight,
-                      completed_at, source
+                      completed_at, source, weight_unit, load_type
             """,
             row_id,
             user_id,
@@ -822,6 +841,8 @@ async def insert_set_log(
             reps,
             weight,
             source,
+            weight_unit,
+            load_type,
         )
     except asyncpg.UniqueViolationError as exc:
         raise DuplicateSetError() from exc
@@ -839,7 +860,7 @@ async def get_personal_record(
         return deepcopy(row) if row else None
     row = await db.pool().fetchrow(
         """
-        SELECT id, user_id, exercise_id, rep_range, weight, achieved_at
+        SELECT id, user_id, exercise_id, rep_range, weight, weight_unit, achieved_at
         FROM personal_records
         WHERE user_id = $1::uuid AND exercise_id = $2::uuid AND rep_range = $3
         """,
@@ -851,14 +872,24 @@ async def get_personal_record(
 
 
 async def upsert_personal_record(
-    user_id: str, exercise_id: str, rep_range: int, weight: float
+    user_id: str,
+    exercise_id: str,
+    rep_range: int,
+    weight: float,
+    weight_unit: str = "lb",
 ) -> tuple[dict, bool]:
-    """Return (row, is_new_pr). Never overwrites a heavier existing best."""
+    """Return (row, is_new_pr). Never overwrites a heavier existing best.
+
+    Comparison is on the kg-equivalent so lb and kg entries compete
+    correctly; the stored weight stays exactly as entered, in weight_unit.
+    """
     exercise_id = normalized_uuid(exercise_id)
     if exercise_id is None:
         raise ValueError("exercise_id must be a UUID")
     existing = await get_personal_record(user_id, exercise_id, rep_range)
-    if existing is not None and float(weight) <= float(existing["weight"]):
+    if existing is not None and kg_equivalent(weight, weight_unit) <= kg_equivalent(
+        float(existing["weight"]), existing.get("weight_unit") or "lb"
+    ):
         return existing, False
     now = _now()
     if _mem() is not None:
@@ -870,27 +901,34 @@ async def upsert_personal_record(
                 "exercise_id": exercise_id,
                 "rep_range": int(rep_range),
                 "weight": float(weight),
+                "weight_unit": weight_unit,
                 "achieved_at": now,
             }
         else:
             row = dict(existing)
             row["weight"] = float(weight)
+            row["weight_unit"] = weight_unit
             row["achieved_at"] = now
         _mem().prs[key] = row
         return deepcopy(row), True
     row = await db.pool().fetchrow(
         """
-        INSERT INTO personal_records (user_id, exercise_id, rep_range, weight)
-        VALUES ($1::uuid, $2::uuid, $3, $4)
+        INSERT INTO personal_records (user_id, exercise_id, rep_range, weight, weight_unit)
+        VALUES ($1::uuid, $2::uuid, $3, $4, $5)
         ON CONFLICT (user_id, exercise_id, rep_range) DO UPDATE
-        SET weight = EXCLUDED.weight, achieved_at = now()
-        WHERE EXCLUDED.weight > personal_records.weight
-        RETURNING id, user_id, exercise_id, rep_range, weight, achieved_at
+        SET weight = EXCLUDED.weight, weight_unit = EXCLUDED.weight_unit,
+            achieved_at = now()
+        WHERE (EXCLUDED.weight * CASE WHEN EXCLUDED.weight_unit = 'kg'
+                                      THEN 1.0 ELSE 0.45359237 END)
+            > (personal_records.weight * CASE WHEN personal_records.weight_unit = 'kg'
+                                              THEN 1.0 ELSE 0.45359237 END)
+        RETURNING id, user_id, exercise_id, rep_range, weight, weight_unit, achieved_at
         """,
         user_id,
         exercise_id,
         int(rep_range),
         float(weight),
+        weight_unit,
     )
     if row is None:
         current = await get_personal_record(user_id, exercise_id, rep_range)
@@ -918,7 +956,7 @@ async def list_personal_records(user_id: str, *, limit: int = DEFAULT_PR_LIMIT) 
         return out
     rows = await db.pool().fetch(
         """
-        SELECT pr.id, pr.user_id, pr.exercise_id, pr.rep_range, pr.weight, pr.achieved_at,
+        SELECT pr.id, pr.user_id, pr.exercise_id, pr.rep_range, pr.weight, pr.weight_unit, pr.achieved_at,
                pe.name AS exercise_name
         FROM personal_records pr
         JOIN planned_exercises pe
@@ -957,6 +995,7 @@ async def list_exercise_history(
     rows = await db.pool().fetch(
         """
         SELECT sl.id, sl.user_id, sl.session_id, sl.exercise_id, sl.set_number,
+               sl.weight_unit, sl.load_type,
                sl.reps, sl.weight, sl.completed_at, sl.source
         FROM set_logs sl
         WHERE sl.user_id = $1::uuid AND sl.exercise_id = $2::uuid

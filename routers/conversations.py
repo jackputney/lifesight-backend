@@ -11,9 +11,19 @@ from pydantic import BaseModel, Field
 
 from shared import db
 from shared.auth import get_current_user_id
+from shared.context_config import CONVERSATION_TITLE_MAX_CHARS
 from shared.conversation_titles import fallback_title
 
 router = APIRouter(tags=["conversations"])
+
+
+class RenameIn(BaseModel):
+    # Same cap as auto-generated titles; the client validates locally.
+    title: str = Field(..., min_length=1, max_length=CONVERSATION_TITLE_MAX_CHARS)
+
+
+class DeleteOut(BaseModel):
+    deleted: bool
 
 
 class ConversationOut(BaseModel):
@@ -102,6 +112,35 @@ async def get_conversation(
 ):
     convo = await _owned_conversation(conversation_id, user_id)
     return _to_out(convo)
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationOut)
+async def rename_conversation(
+    conversation_id: str,
+    body: RenameIn,
+    user_id: str = Depends(get_current_user_id),
+):
+    await _owned_conversation(conversation_id, user_id)
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title must not be blank")
+    row = await db.rename_conversation(conversation_id, user_id, title)
+    if row is None:
+        # Deleted between the ownership check and the write — same collapse.
+        raise HTTPException(status_code=404, detail="conversation not found")
+    return _to_out(row)
+
+
+@router.delete("/conversations/{conversation_id}", response_model=DeleteOut)
+async def delete_conversation(
+    conversation_id: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    await _owned_conversation(conversation_id, user_id)
+    deleted = await db.delete_conversation(conversation_id, user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="conversation not found")
+    return DeleteOut(deleted=True)
 
 
 @router.get(

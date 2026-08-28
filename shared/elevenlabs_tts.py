@@ -11,6 +11,8 @@ from collections.abc import AsyncIterator
 import httpx
 from fastapi import HTTPException
 
+from shared.spoken_errors import SpokenHTTPException
+
 ELEVENLABS_STREAM_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
 DEFAULT_MODEL_ID = "eleven_flash_v2_5"
 DEFAULT_OUTPUT_FORMAT = "mp3_44100_128"
@@ -20,8 +22,8 @@ MAX_SPEECH_CHARS = 5000
 def _api_key() -> str:
     key = (os.environ.get("ELEVENLABS_API_KEY") or "").strip()
     if not key:
-        raise HTTPException(
-            status_code=503, detail="ELEVENLABS_API_KEY is not configured"
+        raise SpokenHTTPException(
+            503, "ELEVENLABS_API_KEY is not configured", code="upstream_unavailable"
         )
     return key
 
@@ -29,8 +31,8 @@ def _api_key() -> str:
 def _voice_id() -> str:
     voice_id = (os.environ.get("ELEVENLABS_VOICE_ID") or "").strip()
     if not voice_id:
-        raise HTTPException(
-            status_code=503, detail="ELEVENLABS_VOICE_ID is not configured"
+        raise SpokenHTTPException(
+            503, "ELEVENLABS_VOICE_ID is not configured", code="upstream_unavailable"
         )
     return voice_id
 
@@ -74,8 +76,8 @@ async def stream_speech_mp3(text: str) -> AsyncIterator[bytes]:
         response = await client.send(request, stream=True)
     except httpx.HTTPError as exc:
         await client.aclose()
-        raise HTTPException(
-            status_code=502, detail="ElevenLabs TTS request failed"
+        raise SpokenHTTPException(
+            502, "ElevenLabs TTS request failed", code="upstream_unavailable"
         ) from exc
 
     if response.status_code != 200:
@@ -85,9 +87,8 @@ async def stream_speech_mp3(text: str) -> AsyncIterator[bytes]:
             pass
         await response.aclose()
         await client.aclose()
-        raise HTTPException(
-            status_code=502,
-            detail="ElevenLabs TTS unavailable",
+        raise SpokenHTTPException(
+            502, "ElevenLabs TTS unavailable", code="upstream_unavailable"
         )
 
     async def _chunks() -> AsyncIterator[bytes]:

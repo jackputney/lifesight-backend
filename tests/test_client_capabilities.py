@@ -68,13 +68,24 @@ class ParseClientCapabilitiesTests(unittest.TestCase):
             [
                 "action:navigate",
                 "action:teleport",          # unknown action name
-                "panel:hologram",           # unknown panel name
                 "widget:whatever",          # unknown family
+                "panel:NOT VALID!",         # malformed panel name
                 "",                         # junk
             ]
         )
         self.assertEqual(caps.action_types, frozenset({"navigate"}))
         self.assertEqual(caps.panel_types, frozenset())
+
+    def test_panel_names_are_an_open_set(self):
+        # The gate controls emission, not the type space: any well-formed
+        # panel name is a valid declaration, including ones the backend
+        # doesn't emit yet.
+        caps = parse_client_capabilities(
+            ["panel:workout_sets", "panel:hologram_map"]
+        )
+        self.assertEqual(
+            caps.panel_types, frozenset({"workout_sets", "hologram_map"})
+        )
 
     def test_tokens_are_case_and_whitespace_insensitive(self):
         caps = parse_client_capabilities(["  Action:Navigate  ", "PANEL:EXERCISE"])
@@ -213,6 +224,44 @@ class ChatCapabilityGatingTests(unittest.TestCase):
         body = resp.json()
         self.assertEqual(body["reply"], "Noted.")
         self.assertEqual(body["client_actions"], [])
+
+    # -- panel:* gating on /chat --
+
+    def _panel_turn(self):
+        from shared.visual_panels import VisualPanel
+
+        panel = VisualPanel(type="exercise", data={"exercise_name": "Bench Press"})
+        return patch(
+            "main._run_model_turn",
+            new_callable=AsyncMock,
+            return_value=("Bench press, set two.", None, panel, []),
+        )
+
+    def test_absent_declaration_suppresses_panels(self):
+        with self._panel_turn():
+            resp = self._post("How is my workout going?")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertIsNone(body["visual_panel"])
+        self.assertEqual(body["reply"], "Bench press, set two.")
+
+    def test_declared_panel_type_is_emitted(self):
+        with self._panel_turn():
+            resp = self._post(
+                "How is my workout going?",
+                capabilities=["action:navigate", "panel:exercise"],
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json()["visual_panel"]["type"], "exercise")
+
+    def test_undeclared_panel_type_is_suppressed(self):
+        with self._panel_turn():
+            resp = self._post(
+                "How is my workout going?",
+                capabilities=["action:navigate", "panel:workout_sets"],
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertIsNone(resp.json()["visual_panel"])
 
     def test_refresh_profile_kept_when_declared(self):
         with patch(

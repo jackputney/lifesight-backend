@@ -7,7 +7,7 @@ from the request body. Missing, cross-user, and malformed ids → 404.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -65,6 +65,11 @@ class LogSetRequest(BaseModel):
     reps: Optional[int] = Field(default=None, ge=0, le=store.MAX_REPS)
     weight: Optional[float] = Field(default=None, ge=0, le=store.MAX_WEIGHT)
     source: Optional[str] = Field(default="manual")
+    # Frozen contract (docs/CLIENT_CONTRACT.md): default lb / external.
+    weight_unit: Optional[Literal["lb", "kg"]] = None
+    load_type: Optional[
+        Literal["external", "bodyweight", "weighted_bodyweight", "assistance"]
+    ] = None
 
 
 class VoiceLogRequest(BaseModel):
@@ -154,6 +159,8 @@ async def workouts_log_set(
         reps=body.reps,
         weight=body.weight,
         source=body.source or "manual",
+        weight_unit=body.weight_unit,
+        load_type=body.load_type,
     )
     return {
         "set": result["set"],
@@ -259,6 +266,7 @@ async def workouts_voice_log(
             reps=item.get("reps"),
             weight=item.get("weight"),
             source="voice",
+            weight_unit=item.get("weight_unit"),
         )
         logged.append(result["set"])
         if result["pr_announcement"]:

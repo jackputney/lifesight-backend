@@ -19,6 +19,7 @@ from shared.auth import get_current_user_id
 from shared.google import oauth
 from shared.google.capabilities import UnknownCapabilityError
 from shared.google.connection_service import GoogleConnectionService
+from shared.spoken_errors import SpokenHTTPException
 
 router = APIRouter(prefix="/integrations/google", tags=["integrations-google"])
 
@@ -68,7 +69,9 @@ async def google_start(
             requested_capabilities=body.capabilities,
         )
     except oauth.OAuthConfigError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise SpokenHTTPException(
+            503, str(exc), code="upstream_unavailable"
+        ) from exc
     except UnknownCapabilityError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
@@ -146,7 +149,9 @@ async def google_callback(
                 oauth.build_app_redirect(app_return, result="error"),
                 status_code=302,
             )
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise SpokenHTTPException(
+            503, str(exc), code="upstream_unavailable"
+        ) from exc
 
 
 @router.post("/disconnect", response_model=GoogleDisconnectResponse)

@@ -10,10 +10,12 @@ Token grammar: `<family>:<name>`, lowercase.
 
   Family `action` — client_actions types the client will execute:
     "action:navigate", "action:open_conversation", "action:refresh_profile"
-  Family `panel` — reserved for visual_panel types ("panel:workout_sets",
-    "panel:exercise"). Parsed and carried today; visual_panel emission is
-    not yet gated on it (panels are already contractually ignorable), but
-    the same declaration will gate them when a client starts declaring.
+  Family `panel` — visual_panel types the client renders on /chat
+    ("panel:workout_sets", "panel:exercise", ...). ENFORCED: a panel type
+    the client hasn't declared is not emitted. Panel names are an OPEN set
+    — any well-formed name is accepted, so the gate controls emission
+    without closing the type space. Domain REST endpoints (e.g.
+    /workouts/voice-log) are their own contracts and are not gated here.
 
 Rules, frozen with iOS:
   - Field ABSENT → the legacy default: actions = {"navigate"} only. That is
@@ -29,6 +31,7 @@ Rules, frozen with iOS:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -41,12 +44,16 @@ KNOWN_ACTION_TYPES: frozenset[str] = frozenset(
 # What a client that predates client_capabilities actually executes.
 DEFAULT_ACTION_TYPES: frozenset[str] = frozenset({"navigate"})
 
-# Panel types currently emitted — recognized so a declaring client's panel
-# tokens round-trip, even though emission is not gated on them yet.
+# Panel types the backend emits today (documentation, not an allowlist —
+# panel declarations accept any well-formed name so the set stays open).
 KNOWN_PANEL_TYPES: frozenset[str] = frozenset({"workout_sets", "exercise"})
 
 _ACTION_PREFIX = "action:"
 _PANEL_PREFIX = "panel:"
+
+# Mirrors VisualPanel.type's open-string constraint (1-64 chars), narrowed
+# to the token-safe charset.
+_PANEL_NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,20 @@ class ClientCapabilities:
             if getattr(action, "type", None) in self.action_types
         ]
 
+    def filter_panel(self, panel):
+        """None unless the client declared this visual_panel type.
+
+        Absent declaration → no panels at all: the shipped client renders
+        none, and a panel it can't show is dead weight on the wire. The
+        spoken reply always stands alone, so suppression never loses
+        information for a voice user.
+        """
+        if panel is None:
+            return None
+        if getattr(panel, "type", None) in self.panel_types:
+            return panel
+        return None
+
 
 LEGACY_CLIENT = ClientCapabilities(
     declared=False,
@@ -94,7 +115,7 @@ def parse_client_capabilities(raw: Optional[list[str]]) -> ClientCapabilities:
                 actions.add(name)
         elif cleaned.startswith(_PANEL_PREFIX):
             name = cleaned[len(_PANEL_PREFIX):]
-            if name in KNOWN_PANEL_TYPES:
+            if _PANEL_NAME_RE.match(name):
                 panels.add(name)
         # Anything else: unknown family or unknown name — ignored by design.
     return ClientCapabilities(
