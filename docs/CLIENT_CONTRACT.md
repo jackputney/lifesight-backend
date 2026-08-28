@@ -174,6 +174,48 @@ The complete code table:
 
 `email_taken`/`email_invalid` on `PATCH /auth/me` share the register codes.
 
+## Workout set units and load — FROZEN
+
+Backing: migration `020_set_weight_unit_load_type.sql`,
+`shared/fitness/store.py`, `shared/fitness/service.py`. This closes the
+"not frozen" flag that blocked the iOS workout slice. Build to this shape.
+
+Every set payload (REST set logging, session detail, exercise history, the
+`workout_sets` visual panel) and every personal-record payload now carries:
+
+- **`weight_unit`: `"lb" | "kg"`, always present, never null.** `weight`
+  is the number exactly as entered, in that unit — the backend never
+  converts it and stores no canonical unit. When `weight` is null the unit
+  is present but meaningless; ignore it.
+- **`load_type`: always present**, one of:
+  - `"external"` — barbell/dumbbell/machine load. `weight` may be null,
+    meaning "load not captured" (all legacy rows are `external`, so old
+    null weights keep their historical meaning).
+  - `"bodyweight"` — no external load; `weight` is always null.
+  - `"weighted_bodyweight"` — bodyweight plus added load; `weight` (the
+    added load) is required.
+  - `"assistance"` — machine/band assisted; `weight` is the **positive
+    assist magnitude** and is required. Assisted sets never count toward
+    personal records.
+
+Logging: `weight_unit` and `load_type` are optional on write; defaults are
+`"lb"` and `"external"`. The voice parser sets `kg` when the user says
+kilos/kilograms; an unspoken unit is `lb`. Invalid combinations
+(`bodyweight` with a weight, `weighted_bodyweight`/`assistance` without
+one) are 400s; unknown enum values are 422s.
+
+Personal records: each record carries its own `weight_unit`; "is it a new
+best" compares on the **kg-equivalent** (× 0.45359237 for lb), so a 100 kg
+set correctly beats a 220 lb one. The stored and displayed number is
+always as entered.
+
+What this deliberately rules out: no per-user canonical unit on the server
+(the profile `preferred_units` field is a display hint only — changing it
+never rewrites history); no nullable `weight_unit` (the earlier proposal's
+`null` unit is rejected — a constant string is simpler to decode); no
+negative weights (assistance is a positive magnitude plus its load type);
+no server-side lb↔kg display conversion (client's job).
+
 ## Google integration capabilities
 
 Backing: `routers/integrations_google.py`, `shared/google/capabilities.py`.

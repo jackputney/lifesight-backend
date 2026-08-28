@@ -46,8 +46,11 @@ async def _parse_voice_sets(transcript: str, catalog: list[dict]) -> list[dict]:
     client = _anthropic()
     system = (
         "Parse a gym voice log into JSON only. Return a JSON object "
-        '{"sets":[{"exercise_id":"...","set_number":null,"reps":8,"weight":135,"count":1}]} '
+        '{"sets":[{"exercise_id":"...","set_number":null,"reps":8,"weight":135,'
+        '"weight_unit":null,"count":1}]} '
         "where count>1 expands repeated identical sets (e.g. '5 sets of 5 at 185'). "
+        "weight_unit is 'kg' only when the user says kilos/kilograms, 'lb' when "
+        "they say pounds; null when no unit was spoken. "
         "Match exercise_id from the provided catalog by name (fuzzy OK). "
         "If ambiguous, pick the best catalog match. No prose."
     )
@@ -95,12 +98,15 @@ async def _parse_voice_sets(transcript: str, catalog: list[dict]) -> list[dict]:
         count = int(item.get("count") or 1)
         count = max(1, min(count, 20))
         for _ in range(count):
+            unit = str(item.get("weight_unit") or "").strip().lower()
             expanded.append(
                 {
                     "exercise_id": eid,
                     "set_number": item.get("set_number"),
                     "reps": item.get("reps"),
                     "weight": item.get("weight"),
+                    # None → the frozen server default (lb) at log time.
+                    "weight_unit": unit if unit in ("lb", "kg") else None,
                 }
             )
     return expanded

@@ -321,6 +321,8 @@ async def log_set(
     reps: Optional[int] = None,
     weight: Optional[float] = None,
     source: str = "manual",
+    weight_unit: Optional[str] = None,
+    load_type: Optional[str] = None,
 ) -> dict:
     _require_uuid(session_id, NOT_FOUND_SESSION)
     session = await store.get_session(session_id, user_id)
@@ -369,6 +371,32 @@ async def log_set(
     if source not in store.SET_SOURCES:
         source = "manual"
 
+    # Frozen units/load contract (docs/CLIENT_CONTRACT.md): per-set unit,
+    # default lb; load_type default external; bodyweight excludes weight,
+    # weighted_bodyweight/assistance require it.
+    weight_unit = (weight_unit or "lb").strip().lower()
+    if weight_unit not in store.WEIGHT_UNITS:
+        raise HTTPException(status_code=400, detail="weight_unit must be 'lb' or 'kg'")
+    load_type = (load_type or "external").strip().lower()
+    if load_type not in store.LOAD_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "load_type must be one of: external, bodyweight, "
+                "weighted_bodyweight, assistance"
+            ),
+        )
+    if load_type == "bodyweight" and weight is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="bodyweight sets must not carry weight — use weighted_bodyweight",
+        )
+    if load_type in ("weighted_bodyweight", "assistance") and weight is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{load_type} sets require weight",
+        )
+
     try:
         row = await store.insert_set_log(
             user_id,
@@ -378,19 +406,31 @@ async def log_set(
             reps,
             weight,
             source=source,
+            weight_unit=weight_unit,
+            load_type=load_type,
         )
     except store.DuplicateSetError:
         raise HTTPException(status_code=409, detail=DUPLICATE_SET)
 
     pr_announcement = None
     is_new_pr = False
-    if reps is not None and reps >= 1 and weight is not None and weight > 0:
+    # Assistance sets never compete for PRs: their weight is the assist
+    # magnitude (lighter-than-bodyweight), not a lifted load.
+    if (
+        reps is not None
+        and reps >= 1
+        and weight is not None
+        and weight > 0
+        and load_type != "assistance"
+    ):
         _pr_row, is_new_pr = await store.upsert_personal_record(
-            user_id, exercise_id, int(reps), float(weight)
+            user_id, exercise_id, int(reps), float(weight), weight_unit=weight_unit
         )
         if is_new_pr:
+            unit_word = "kilos" if weight_unit == "kg" else "pounds"
             pr_announcement = (
-                f"New personal record: {target['name']}, {reps} reps at {weight}."
+                f"New personal record: {target['name']}, {reps} reps at "
+                f"{weight} {unit_word}."
             )
 
     session = await store.get_session(session_id, user_id)
@@ -459,8 +499,8 @@ async def exercise_history(exercise_id: str, user_id: str, *, limit: Optional[in
         "sets": [store.serialize_set(r, exercise_name=exercise["name"]) for r in rows],
         "weight_unit": None,
         "weight_unit_note": (
-            "Weight is a unitless number. Display using the profile "
-            "preferred_units hint; the backend does not store lb vs kg on sets."
+            "Each set carries its own weight_unit and load_type — frozen in "
+            "docs/CLIENT_CONTRACT.md. This top-level field stays null."
         ),
     }
 
@@ -476,8 +516,9 @@ async def list_prs(user_id: str, *, limit: Optional[int] = None) -> dict:
         "personal_records": out,
         "weight_unit": None,
         "weight_unit_note": (
-            "PRs are stored by rep_range. A best 5-rep set never overwrites a "
-            "best 1-rep set. Weight is unitless."
+            "PRs are stored by rep_range; each record carries its own "
+            "weight_unit, and bests compare on the kg-equivalent. This "
+            "top-level field stays null."
         ),
     }
 
