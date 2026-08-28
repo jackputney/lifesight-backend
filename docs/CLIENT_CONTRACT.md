@@ -109,6 +109,43 @@ Deletion is irreversible and should sit behind the client's own
 confirmation UX. It is a client-initiated REST call, not a Confirm Gate
 flow — the spoken confirm belongs to the client here.
 
+## Speakable errors
+
+Backing: `shared/spoken_errors.py`, `shared/local_auth/service.py`,
+`routers/auth.py`.
+
+Enriched HTTP failures carry, **additively alongside the frozen
+developer-facing `detail`**: `code` (stable machine string — the ONLY field
+the client may branch on), `spoken_message` (one plain sentence written to
+be read aloud), and `field` (`"username" | "password" | "email" | null` —
+attach the message to that input and move VoiceOver focus there). Rules:
+
+- Branch on `code`, never on `detail` or `spoken_message` — wording may be
+  tuned without notice; codes are contract and are never removed or
+  renamed.
+- Errors without a `code` keep the plain `{"detail": ...}` body (e.g.
+  refresh failures, 404 collapses, request-validation 422s). Speak a
+  generic client-side fallback for those.
+- Status codes never change because of enrichment.
+
+The complete code table:
+
+| `code` | status | `field` | where |
+|---|---|---|---|
+| `username_taken` | 409 | `username` | `/auth/register` |
+| `username_invalid_format` | 400 | `username` | `/auth/register` |
+| `password_too_short` | 400 | `password` | `/auth/register` (normally pre-empted by 422) |
+| `email_taken` | 409 | `email` | `/auth/register`, `PATCH /auth/me` |
+| `email_invalid` | 400 | `email` | `/auth/register`, `PATCH /auth/me` |
+| `invalid_credentials` | 401 | null | `/auth/login` — no-such-user and wrong-password are identical in every field (anti-enumeration) |
+| `rate_limited` | 429 | null | `/auth/login` (5 failures / 15 min per IP+username) |
+| `service_unavailable` | 503 | null | database unavailable — any route, and `GET /health/db` |
+| `upstream_unavailable` | 502/503 | null | `POST /voice/speech` (ElevenLabs down or unconfigured), `/integrations/google/start\|callback` (OAuth config) |
+| `integration_not_connected` | — | null | reserved: Google not connected / authorization expired or revoked (remedy is identical: reconnect). Today this class reaches the client inside the spoken chat reply, already speakable; the code is frozen for any future HTTP surface |
+| `insufficient_scope` | — | null | reserved likewise: a Google capability is missing. In chat, tools degrade to a spoken explanation; grant via `/integrations/google/start` |
+
+`email_taken`/`email_invalid` on `PATCH /auth/me` share the register codes.
+
 ## Google integration capabilities
 
 Backing: `routers/integrations_google.py`, `shared/google/capabilities.py`.

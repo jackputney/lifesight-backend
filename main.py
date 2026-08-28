@@ -105,6 +105,7 @@ from shared.profile_schema import compact_profile_for_context
 from shared.profile_service import get_profile
 from shared.prompt_overrides import load_active_customization_block
 from shared.tool_rounds import persist_tool_round
+from shared.spoken_errors import SpokenHTTPException, spoken_error_body
 from shared.visual_panels import (
     VisualPanel,
     exercise_visual_panel,
@@ -167,8 +168,18 @@ app.add_middleware(HealthKitSyncBodyLimitMiddleware)
 async def database_unavailable_handler(request: Request, exc: db.DatabaseUnavailableError):
     return JSONResponse(
         status_code=503,
-        content={"detail": "Database temporarily unavailable"},
+        content=spoken_error_body(
+            "Database temporarily unavailable", "service_unavailable"
+        ),
         headers={"X-Request-ID": db.request_id_var.get()},
+    )
+
+
+@app.exception_handler(SpokenHTTPException)
+async def spoken_http_exception_handler(request: Request, exc: SpokenHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=spoken_error_body(str(exc.detail), exc.code),
     )
 
 
@@ -626,11 +637,13 @@ async def health_db():
     """Liveness of the global asyncpg pool (SELECT 1)."""
     try:
         result = await db.check_db()
-    except db.DatabaseUnavailableError as exc:
-        raise HTTPException(
+    except db.DatabaseUnavailableError:
+        return JSONResponse(
             status_code=503,
-            detail="Database temporarily unavailable",
-        ) from exc
+            content=spoken_error_body(
+                "Database temporarily unavailable", "service_unavailable"
+            ),
+        )
     return {
         "status": result["status"],
         "pool_size": result["pool_size"],

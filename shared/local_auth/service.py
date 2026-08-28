@@ -315,7 +315,13 @@ class AuthService:
                 clear_email=clear_email,
             )
         except EmailTakenError as exc:
-            raise AuthError("Email is already taken", status_code=409) from exc
+            raise AuthError(
+                "Email is already taken",
+                status_code=409,
+                code="email_taken",
+                spoken_message="That email address is already in use.",
+                field="email",
+            ) from exc
         if not user:
             raise AuthError("User not found", status_code=404)
         return self._public_user(user)
