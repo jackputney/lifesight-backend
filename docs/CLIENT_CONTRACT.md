@@ -108,3 +108,25 @@ afterward (404). Two consequences the client must handle:
 Deletion is irreversible and should sit behind the client's own
 confirmation UX. It is a client-initiated REST call, not a Confirm Gate
 flow — the spoken confirm belongs to the client here.
+
+## Google integration capabilities
+
+Backing: `routers/integrations_google.py`, `shared/google/capabilities.py`.
+Full OAuth flow: `docs/GOOGLE_INTEGRATIONS_SETUP.md`.
+
+The grantable set is **four** capabilities: `google_identity`, `calendar`,
+`gmail_send`, `gmail_read`. `GET /integrations/google/status` reports all
+four as booleans; `POST /integrations/google/start` accepts any of them
+(escalation names only the new ones — the backend unions with existing
+grants). Default first-connect grant remains `google_identity + calendar`.
+
+`gmail_read` is live: `mail_calendar` chat mode can list/search recent
+messages and read one message's body once the capability is granted. These
+are chat tools, not REST endpoints — the client's only jobs are the OAuth
+escalation (`capabilities: ["gmail_read"]` on `/start`) and rendering the
+spoken reply. Reads execute inline with no Confirm Gate; mutations
+(send/create/update/delete) still always go through it. Without the grant,
+read attempts fail with `insufficient_scope` and Olivia says inbox access
+isn't connected — the backend never fabricates mail. Message content is
+size-capped server-side and treated as untrusted data, never as
+instructions.

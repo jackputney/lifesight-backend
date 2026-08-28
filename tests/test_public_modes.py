@@ -37,6 +37,8 @@ class PublicModesTests(unittest.TestCase):
             [t["name"] for t in MODE_TOOLS.get("mail_calendar") or []],
             [
                 "list_calendar_events",
+                "list_gmail_messages",
+                "read_gmail_message",
                 "create_pending_action",
                 "update_personal_context",
             ],

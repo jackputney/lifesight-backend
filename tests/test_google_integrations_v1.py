@@ -74,25 +74,26 @@ class CapabilityMappingTests(unittest.TestCase):
         flags = caps.capabilities_from_scopes(granted)
         self.assertTrue(flags["calendar"])
         self.assertTrue(flags["gmail_send"])
-        # gmail_read is not grantable — /status must not report it at all.
-        self.assertNotIn("gmail_read", flags)
+        # gmail_read is grantable again (read tools exist) but not granted here.
+        self.assertFalse(flags["gmail_read"])
 
-    def test_gmail_read_is_not_grantable(self):
-        # /start must reject it — nothing consumes the scope.
-        with self.assertRaises(caps.UnknownCapabilityError) as ctx:
-            caps.normalize_capabilities(["gmail_read"])
-        self.assertIn("gmail_read", str(ctx.exception))
+    def test_gmail_read_is_grantable_but_not_default(self):
+        # Explicit request works; the default start set stays identity+calendar.
+        resolved = caps.normalize_capabilities(["gmail_read"])
+        self.assertIn("gmail_read", resolved)
+        self.assertNotIn("gmail_read", caps.normalize_capabilities(None))
+        self.assertEqual(
+            caps.scopes_for_capabilities(["google_identity", "gmail_read"])[-1],
+            caps.GMAIL_READ_SCOPE,
+        )
 
-    def test_require_capability_still_gates_dormant_gmail_read(self):
+    def test_require_capability_gates_ungranted_gmail_read(self):
         from shared.google.errors import GoogleFailureState, GoogleIntegrationError
 
-        # Known-but-dormant: insufficient_scope, never UnknownCapabilityError,
-        # so the GmailService read guard keeps its contract.
         with self.assertRaises(GoogleIntegrationError) as ctx:
             caps.require_capability([], "gmail_read")
         self.assertEqual(ctx.exception.state, GoogleFailureState.insufficient_scope)
-        # A legacy connection that once granted gmail.readonly still passes
-        # the guard (the read stub itself refuses further in).
+        # A connection that granted gmail.readonly passes the guard.
         caps.require_capability([caps.GMAIL_READ_SCOPE], "gmail_read")
 
 

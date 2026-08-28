@@ -50,16 +50,16 @@ scope URLs. Backend maps:
 |---|---|---|
 | `google_identity` | `openid`, userinfo.email, userinfo.profile | yes (always) |
 | `calendar` | `calendar.events` | yes |
-| `gmail_send` | `gmail.send` | no (prepared) |
+| `gmail_send` | `gmail.send` | no (escalation) |
+| `gmail_read` | `gmail.readonly` | no (escalation) |
 
 Default when `capabilities` is omitted: `google_identity` + `calendar`.
 
-`gmail_read` is **not grantable**: no Gmail read tool exists in
-`mail_calendar` mode, so the backend refuses to walk a user through an OAuth
-consent screen for a scope nothing reads. `/start` rejects it (400) and
-`/status` does not report it. The `gmail.readonly` scope constant is kept in
-`shared/google/capabilities.py` (`GMAIL_READ_SCOPE`) for when a read tool is
-actually scoped.
+`gmail_read` is grantable again: `mail_calendar` mode exposes real read
+tools (`list_gmail_messages`, `read_gmail_message`) that consume the scope.
+Reads execute inline (no Confirm Gate); results are capped and framed as
+untrusted content before they reach the model. Without the grant the tools
+return `insufficient_scope` — the backend never invents inbox data.
 
 ## Server secrets (placeholders only)
 

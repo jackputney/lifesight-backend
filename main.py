@@ -57,6 +57,8 @@ from routers.v2 import router as v2_router
 from routers.voice import router as voice_router
 from shared.mail_calendar.tools import (
     execute_mail_calendar_action,
+    run_list_gmail_messages,
+    run_read_gmail_message,
     run_list_calendar_events,
 )
 from shared import db
@@ -426,6 +428,28 @@ async def _run_tool(
         except Exception:
             result_text = (
                 "Error [provider_unavailable]: Google Calendar is temporarily "
+                "unavailable. Try again shortly."
+            )
+        return result_text, None, None, []
+
+    if name in ("list_gmail_messages", "read_gmail_message"):
+        if mode != "mail_calendar":
+            return (
+                f"Error: {name} is only available in mail_calendar mode.",
+                None,
+                None,
+                [],
+            )
+        runner = (
+            run_list_gmail_messages
+            if name == "list_gmail_messages"
+            else run_read_gmail_message
+        )
+        try:
+            result_text = await runner(user_id, tool_input)
+        except Exception:
+            result_text = (
+                "Error [provider_unavailable]: Gmail is temporarily "
                 "unavailable. Try again shortly."
             )
         return result_text, None, None, []
