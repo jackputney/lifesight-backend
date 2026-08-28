@@ -109,6 +109,34 @@ Deletion is irreversible and should sit behind the client's own
 confirmation UX. It is a client-initiated REST call, not a Confirm Gate
 flow — the spoken confirm belongs to the client here.
 
+## Client capabilities on /chat
+
+Backing: `shared/client_capabilities.py`, `main.py`.
+
+`client_capabilities: [String]` is optional on the `POST /chat` body. When
+present it is the client's **complete** declaration of what it can act on;
+unknown or malformed tokens are ignored (never an error). Tokens are
+`family:name`, lowercase:
+
+- **`action:*`** — which `client_actions` types the client executes:
+  `action:navigate`, `action:open_conversation`, `action:refresh_profile`.
+  **Absent field → `action:navigate` only** (the shipped-client default).
+  The backend never emits an undeclared action type; a spoken command
+  whose action the client can't execute gets a spoken explanation instead
+  of a false acknowledgement.
+- **`panel:*`** — which `visual_panel` types the client renders, e.g.
+  `panel:workout_sets`, `panel:exercise`. **Enforced: absent field (or no
+  `panel:*` tokens) → `visual_panel` is always `null` on `/chat`.** Declare
+  a type to receive it. Panel names are an open set — any well-formed name
+  (`[a-z0-9_-]`, 1–64 chars) is a valid declaration, so new panel types
+  need no backend allowlist change; the gate controls emission, not the
+  type space. The spoken `reply` always stands alone, so an undelivered
+  panel never loses information.
+
+Scope: the gate applies to `POST /chat` only. Domain REST responses (e.g.
+`POST /workouts/session/{id}/sets`) and `WS /chat/stream` carry their own
+contracts and are not gated by this field.
+
 ## Speakable errors
 
 Backing: `shared/spoken_errors.py`, `shared/local_auth/service.py`,

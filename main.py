@@ -932,7 +932,9 @@ async def chat(req: ChatRequest, user_id: str = Depends(get_current_user_id)):
         mode=mode,
         conversation_id=conversation_id,
         pending_action=pending_action,
-        visual_panel=visual_panel,
+        # Panels are gated on the client's panel:* declaration; the spoken
+        # reply always stands alone, so suppression loses nothing.
+        visual_panel=capabilities.filter_panel(visual_panel),
         research=research,
         # Tool-driven actions (refresh_profile today) are hints, not spoken
         # promises — dropping ones the client can't execute is safe.

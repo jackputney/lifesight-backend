@@ -35,8 +35,9 @@ hidden from `GET /modes` and the iOS UI; never silently reused for
 `client_capabilities` is optional — the client's **complete** declaration of
 what it executes, as `family:name` tokens (see
 `shared/client_capabilities.py`). Known today: `action:navigate`,
-`action:open_conversation`, `action:refresh_profile` (`panel:*` reserved for
-`visual_panel` gating). **Absent → the server assumes `action:navigate`
+`action:open_conversation`, `action:refresh_profile`; `panel:*` gates which
+`visual_panel` types /chat emits (absent → always null; names are an open
+set). **Absent → the server assumes `action:navigate`
 only** — exactly the shipped iOS reality, so older clients need no change.
 Unknown tokens are ignored, never an error. The server will not emit a
 `client_actions` type the client hasn't declared; a deterministic command
